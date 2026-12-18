@@ -1,0 +1,10 @@
+Protocolis for Hermes
+Copyright (c) 2026 Protocolis LLC
+
+The code in this repository is licensed under the MIT License (see LICENSE).
+
+skills/browse/SKILL.md reproduces the operation card of the Protocolis engine. That file is licensed
+under the Business Source License 1.1, on the same terms as the engine:
+https://github.com/protocolis-labs/engine/blob/main/LICENSE
+
+The Protocolis engine is a separate program and is not part of this repository.
