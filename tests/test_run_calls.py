@@ -1,7 +1,9 @@
 import importlib.util
 import json
+import os
 import subprocess
 from pathlib import Path
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("protocolis_plugin", Path(__file__).parent.parent / "__init__.py")
 plugin = importlib.util.module_from_spec(spec)
@@ -32,6 +34,28 @@ def test_each_operation_is_one_json_argument_and_no_shell():
     assert [json.loads(a) for a in seen["argv"][3:]] == [
         {"op": "navigate", "url": "https://example.com/?a=1&b='x'"}, {"op": "read"}]
     assert "shell" not in seen["kwargs"] and seen["kwargs"]["timeout"] == plugin.DEFAULT_TIMEOUT_S
+
+
+def test_child_receives_only_cli_settings():
+    settings = {"PATH": "/bin", "APC_STATE_ROOT": "/test/state", "APC_SETTINGS_ROOT": "/test/config"}
+    host = {
+        **settings,
+        "HERMES_YOLO_MODE": "1",
+        "OPENAI_API_KEY": "test-only",
+        "APC_BROKER_PASSPHRASE": "test-only",
+        "NODE_OPTIONS": "--inspect",
+        "UNRELATED": "test-only",
+    }
+    with patch.dict(os.environ, host, clear=True):
+        _, seen = call({"calls": {"op": "read"}, "env": {"UNRELATED": "override"}})
+        assert seen["kwargs"]["env"] == settings
+        assert os.environ["UNRELATED"] == "test-only"
+
+
+def test_empty_environment_still_passes_an_explicit_mapping():
+    with patch.dict(os.environ, {}, clear=True):
+        _, seen = call({"calls": {"op": "describe"}})
+        assert seen["kwargs"]["env"] == {}
 
 
 def test_session_label_is_cleaned_and_one_operation_may_come_bare():

@@ -7,9 +7,11 @@ returns the engine's reply unchanged. It installs nothing, accepts no terms and 
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 TOOL = "protocolis"
@@ -22,6 +24,24 @@ MAX_TIMEOUT_S = 600
 MAX_CALLS = 12
 MAX_REPLY_CHARS = 60_000
 _LABEL = re.compile(r"[^A-Za-z0-9_-]+")
+
+# Only forward paths and runtime settings used by Node, apc and its browser.
+# Even the APC_ namespace can contain secrets, so each name is explicit.
+_CLI_ENV = (
+    "PATH", "HOME", "LANG", "TMPDIR",
+    "APC_SETTINGS_ROOT", "APC_STATE_ROOT", "APC_KNOWLEDGE_ROOT",
+    "APC_BROKER_STATE_ROOT", "APC_IDENTITY_STATE_ROOT", "CAMOUFOX_INSTALL_DIR",
+)
+if sys.platform == "linux":
+    _CLI_ENV += (
+        "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
+        "XDG_SESSION_TYPE", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY",
+    )
+elif sys.platform == "win32":
+    _CLI_ENV += (
+        "SYSTEMROOT", "SYSTEMDRIVE", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+        "PROGRAMFILES", "PROGRAMFILES(X86)", "TEMP", "TMP",
+    )
 
 DESCRIPTION = (
     "Use a website through the Protocolis engine. It turns the live page into named operations and "
@@ -104,7 +124,10 @@ def run_calls(params: dict, *, which=shutil.which, run=subprocess.run) -> str:
     argv = [apc, "--session", _label(params.get("session")), *[json.dumps(c, ensure_ascii=False) for c in calls]]
     timeout = _timeout(params.get("timeout_seconds"))
     try:
-        done = run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        done = run(
+            argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
+            env={name: os.environ[name] for name in _CLI_ENV if name in os.environ},
+        )
     except subprocess.TimeoutExpired:
         return _fail(
             f"The engine did not answer in {timeout} s. The last act is uncertain: look at the page "

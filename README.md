@@ -36,6 +36,7 @@ agent:
 ## What it does on your machine
 
 - **Runs a local program.** Each tool call starts `apc --session LABEL '<json>' ...` with a fixed argument list (no shell line). The plugin itself makes no network request.
+- **Limits the child environment.** The plugin forwards only the runtime, directory and display settings listed in `_CLI_ENV` in [the plugin source](__init__.py). Hermes provider keys, approval flags and broker passphrases stay out of the child environment.
 - **The engine browses the web.** `apc` drives a local Chrome and keeps a background process alive between calls so a session stays on its page. On first use the engine downloads its browser and its bundled models; that is the engine's own setup, pinned by its release.
 - **Sign-ins go through the engine's local password broker.** The plugin never sees, stores or passes a password, and the model is never given one.
 - **Page scripts.** The engine has an `eval` operation as a bounded fallback for what no checked operation covers. Its effect is reported as unchecked.
