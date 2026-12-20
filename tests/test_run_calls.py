@@ -15,7 +15,7 @@ class Done:
         self.stdout, self.stderr, self.returncode = stdout, stderr, returncode
 
 
-def call(params, reply=None, which=lambda name: "/usr/bin/apc"):
+def call(params, reply=None, which=lambda name: "/usr/bin/apc", local_entry=None):
     seen = {}
 
     def run(argv, **kwargs):
@@ -24,7 +24,8 @@ def call(params, reply=None, which=lambda name: "/usr/bin/apc"):
             raise reply
         return reply or Done(stdout='{"ok":true}')
 
-    return plugin.run_calls(params, which=which, run=run), seen
+    with patch.object(plugin, "LOCAL_APC", local_entry or Path(__file__).parent / "missing-apc.mjs"):
+        return plugin.run_calls(params, which=which, run=run), seen
 
 
 def test_each_operation_is_one_json_argument_and_no_shell():
@@ -85,3 +86,30 @@ def test_engine_reply_is_returned_unchanged_and_errors_surface():
     assert call({"calls": [{"op": "read"}]}, reply=Done(stdout="page text ▸ c1 held\n"))[0] == "page text ▸ c1 held"
     out, _ = call({"calls": [{"op": "read"}]}, reply=Done(stderr="terms not accepted", returncode=2))
     assert json.loads(out) == {"ok": False, "error": "terms not accepted"}
+
+
+def test_local_install_prefers_node_entry_with_spaces_and_no_shell(tmp_path):
+    entry = tmp_path / "plugin with spaces" / "apc.mjs"
+    entry.parent.mkdir()
+    entry.touch()
+    out, seen = call({"calls": {"op": "read"}}, which={"node": "/bin/node", "apc": "/bin/apc"}.get, local_entry=entry)
+    assert out == '{"ok":true}'
+    assert seen["argv"] == ["/bin/node", str(entry), "--session", "hermes", '{"op": "read"}']
+    assert "shell" not in seen["kwargs"]
+    assert seen["kwargs"]["stdin"] == subprocess.DEVNULL
+
+
+def test_local_install_requires_node_and_never_runs_an_installer(tmp_path):
+    entry = tmp_path / "apc.mjs"
+    entry.touch()
+    out, seen = call({"calls": {"op": "read"}}, which=lambda name: None, local_entry=entry)
+    assert "Node.js" in json.loads(out)["error"] and not seen
+
+
+def test_local_terms_require_owner_setup(tmp_path):
+    entry = tmp_path / "apc.mjs"
+    entry.touch()
+    out, seen = call({"calls": {"op": "read"}}, Done(stderr="run apc --accept-terms", returncode=2),
+                         which={"node": "/bin/node"}.get, local_entry=entry)
+    assert "npm run setup" in json.loads(out)["error"]
+    assert "--accept-terms" not in seen["argv"]

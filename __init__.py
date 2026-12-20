@@ -1,7 +1,8 @@
 """Protocolis for Hermes: one tool that passes operations to the local Protocolis CLI (``apc``).
 
 The engine does the browsing. This plugin starts ``apc`` with the operations the model chose and
-returns the engine's reply unchanged. It installs nothing, accepts no terms and stores nothing.
+returns the engine's reply unchanged. Hermes can install the engine alongside the plugin.
+Tool calls never install it or accept terms.
 """
 
 from __future__ import annotations
@@ -15,9 +16,12 @@ import sys
 from pathlib import Path
 
 TOOL = "protocolis"
+PLUGIN_DIR = Path(__file__).resolve().parent
+LOCAL_APC = PLUGIN_DIR / "node_modules" / "@protocolis" / "engine" / "src" / "apc.mjs"
 INSTALL_HINT = (
-    "The Protocolis CLI (apc) is not on PATH. The person installs it with "
-    "`npm install -g @protocolis/engine` (Node.js 24 or later), then runs `apc --accept-terms` and `apc setup` once."
+    "Protocolis is missing. In the plugin directory, run npm ci and then npm run setup "
+    "with Node.js 24 or later. Alternatively, install a global CLI with "
+    "npm install -g @protocolis/engine and run apc --accept-terms followed by apc setup."
 )
 DEFAULT_TIMEOUT_S = 180
 MAX_TIMEOUT_S = 600
@@ -116,12 +120,22 @@ def run_calls(params: dict, *, which=shutil.which, run=subprocess.run) -> str:
         if not isinstance(call, dict) or not isinstance(call.get("op"), str) or not call["op"]:
             return _fail("Every operation must be an object with a string `op`.", operation=call)
 
-    apc = which("apc")
-    if not apc:
-        return _fail(INSTALL_HINT)
+    # npm installs into the plugin directory, which is not on Hermes' PATH.
+    # Launch the JS entry directly so Windows needs no shell or .cmd wrapper.
+    use_local = LOCAL_APC.is_file()
+    if use_local:
+        node = which("node")
+        if not node:
+            return _fail("Protocolis requires Node.js 24 or later on the Hermes PATH. Restart Hermes after installing Node.js.")
+        command = [node, str(LOCAL_APC)]
+    else:
+        apc = which("apc")
+        if not apc:
+            return _fail(INSTALL_HINT)
+        command = [apc]
 
     # A fixed program and one JSON argument per operation, never a shell line.
-    argv = [apc, "--session", _label(params.get("session")), *[json.dumps(c, ensure_ascii=False) for c in calls]]
+    argv = [*command, "--session", _label(params.get("session")), *[json.dumps(c, ensure_ascii=False) for c in calls]]
     timeout = _timeout(params.get("timeout_seconds"))
     try:
         done = run(
@@ -141,7 +155,11 @@ def run_calls(params: dict, *, which=shutil.which, run=subprocess.run) -> str:
     if len(reply) > MAX_REPLY_CHARS:
         reply = reply[:MAX_REPLY_CHARS] + "\n[cut: ask for less with extract fields, find, or read limit]"
     if done.returncode != 0 and not reply:
-        return _fail((done.stderr or "").strip()[-2000:] or f"apc exited with status {done.returncode}.")
+        error = (done.stderr or "").strip()[-2000:]
+        if use_local and "apc --accept-terms" in error:
+            return _fail("The owner must review the Protocolis license and terms. "
+                         "Run npm run setup in the Protocolis plugin directory in an interactive terminal.")
+        return _fail(error or f"apc exited with status {done.returncode}.")
     return reply or _fail("The engine returned nothing.", stderr=(done.stderr or "").strip()[-2000:])
 
 

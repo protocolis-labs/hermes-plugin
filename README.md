@@ -11,20 +11,24 @@ Protocolis turns a live page into named operations (`fill`, `clickPhrase`, `refi
 
 ## Install
 
-1. Install the engine yourself, version 1.0.8 or later (Node.js 24 or later). The plugin does not install it:
+Use Node.js 24 or later with npm. In an interactive terminal, run
 
-   ```bash
-   npm install -g @protocolis/engine
-   apc --accept-terms   # read and accept the engine's licence and terms
-   apc setup            # downloads the engine's pinned browser
-   ```
+```bash
+hermes plugins install protocolis-labs/hermes-plugin --enable
+```
 
-2. Install and enable the plugin:
+Approve **Install Node dependencies** when Hermes asks. Hermes installs the [locked engine](package.json) inside the plugin. No global npm install is needed.
 
-   ```bash
-   hermes plugins install protocolis-labs/hermes-plugin
-   hermes plugins enable protocolis
-   ```
+For the default Hermes profile, finish setup once in your terminal. Review the license and terms and decide whether to accept them. If you decline, setup stops.
+
+```bash
+cd ~/.hermes/plugins/protocolis
+npm run setup
+```
+
+For another profile, use its plugin directory. If your installer skipped Node dependencies (including a non-interactive or Desktop install), run `npm ci` there before `npm run setup`. Restart the Hermes session after enabling the plugin.
+
+Already use a global `apc` (1.0.8 or later)? You can decline the Node dependencies prompt and keep using it. Run `apc --accept-terms` and `apc setup` if needed. A plugin-local install takes priority and stays at its locked version until updated with the plugin.
 
 To make it the agent's only browser, turn the stock browser tools off in `config.yaml`:
 
@@ -35,12 +39,12 @@ agent:
 
 ## What it does on your machine
 
-- **Runs a local program.** Each tool call starts `apc --session LABEL '<json>' ...` with a fixed argument list (no shell line). The plugin itself makes no network request.
+- **Runs a local program.** Each tool call runs the plugin-local engine through Node.js or falls back to `apc` on PATH if the local engine is absent. Operations are JSON arguments passed without a shell. The plugin itself makes no network request.
 - **Limits the child environment.** The plugin forwards only the runtime, directory and display settings listed in `_CLI_ENV` in [the plugin source](__init__.py). Hermes provider keys, approval flags and broker passphrases stay out of the child environment.
-- **The engine browses the web.** `apc` drives a local Chrome and keeps a background process alive between calls so a session stays on its page. On first use the engine downloads its browser and its bundled models; that is the engine's own setup, pinned by its release.
+- **The engine browses the web.** `apc` drives a local Chrome and keeps a background process alive between calls so a session stays on its page. The [engine](https://github.com/protocolis-labs/engine#install) downloads its pinned browsers (about 850 MB) and default models (about 1.3 GB). Model downloads can start during npm installation, setup or first use.
 - **Sign-ins go through the engine's local password broker.** The plugin never sees, stores or passes a password, and the model is never given one.
 - **Page scripts.** The engine has an `eval` operation as a bounded fallback for what no checked operation covers. Its effect is reported as unchecked.
-- **No telemetry**, no stored credentials and no files written by the plugin.
+- **No telemetry**, no stored credentials and no installation or license acceptance by tool calls.
 
 ## Licence
 
