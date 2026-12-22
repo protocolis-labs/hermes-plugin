@@ -43,6 +43,7 @@ agent:
 - **Limits the child environment.** The plugin forwards only the runtime, directory and display settings listed in `_CLI_ENV` in [the plugin source](__init__.py). Hermes provider keys, approval flags and broker passphrases stay out of the child environment.
 - **The engine browses the web.** `apc` drives a local Chrome and keeps a background process alive between calls so a session stays on its page. The [engine](https://github.com/protocolis-labs/engine#install) downloads its pinned browsers (about 850 MB) and default models (about 1.3 GB). Model downloads can start during npm installation, setup or first use.
 - **Sign-ins go through the engine's local password broker.** The plugin never sees, stores or passes a password, and the model is never given one.
+- **Navigation and uploads are guarded before the engine starts.** Navigate targets go through Hermes' URL safety check, including a refusal for `file:` URLs hidden in `view-source:` or `jar:` wrappers. File uploads are disabled unless the owner sets `PROTOCOLIS_UPLOAD_ROOT` to an absolute folder. Every `path` and `paths` entry must resolve inside that folder and passes Hermes' sensitive-file read guard first. The plugin does not choose an upload folder or approve an upload on the owner's behalf.
 - **Page scripts.** The engine has an `eval` operation as a bounded fallback for what no checked operation covers. Its effect is reported as unchecked.
 - **No telemetry**, no stored credentials and no installation or license acceptance by tool calls.
 

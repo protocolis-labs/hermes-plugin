@@ -71,6 +71,48 @@ def test_bad_calls_never_reach_the_engine():
         assert json.loads(out)["ok"] is False and not seen
 
 
+def test_navigation_runs_hermes_url_safety_before_engine(monkeypatch):
+    checked = []
+    monkeypatch.setattr(plugin, "_hermes_is_safe_url", lambda url: checked.append(url) or True)
+    out, seen = call({"calls": [{"op": "navigate", "url": "https://example.com/"}]})
+    assert out == '{"ok":true}' and seen and checked == ["https://example.com/"]
+
+
+def test_unsafe_navigation_never_reaches_engine(monkeypatch):
+    monkeypatch.setattr(plugin, "_hermes_is_safe_url", lambda url: False)
+    for url in ("file:///home/v/.ssh/id_rsa", "view-source:file:///tmp/x", "jar:file:///tmp/x!/index"):
+        out, seen = call({"calls": [{"op": "navigate", "url": url}]})
+        assert json.loads(out)["ok"] is False and not seen
+
+
+def test_back_navigation_is_not_an_address_lookup(monkeypatch):
+    monkeypatch.setattr(plugin, "_hermes_is_safe_url", lambda url: (_ for _ in ()).throw(AssertionError(url)))
+    out, seen = call({"calls": [{"op": "navigate", "url": "back"}]})
+    assert out == '{"ok":true}' and seen
+
+
+def test_upload_requires_owner_configured_folder(tmp_path):
+    with patch.dict(os.environ, {}, clear=True):
+        out, seen = call({"calls": [{"op": "upload", "path": str(tmp_path / "document.pdf")}]})
+    assert "PROTOCOLIS_UPLOAD_ROOT" in json.loads(out)["error"] and not seen
+
+
+def test_upload_is_contained_and_uses_hermes_read_guard(tmp_path, monkeypatch):
+    root = tmp_path / "uploads"
+    root.mkdir()
+    allowed = root / "document.pdf"
+    allowed.write_bytes(b"ok")
+    outside = tmp_path / "secret.txt"
+    outside.write_bytes(b"no")
+    checked = []
+    monkeypatch.setattr(plugin, "_hermes_read_guard", lambda path: checked.append(path))
+    with patch.dict(os.environ, {"PROTOCOLIS_UPLOAD_ROOT": str(root)}, clear=True):
+        out, seen = call({"calls": [{"op": "upload", "paths": [str(allowed)]}]})
+        assert out == '{"ok":true}' and seen and checked == [str(allowed)]
+        out, seen = call({"calls": [{"op": "upload", "paths": [str(outside)]}]})
+    assert "outside" in json.loads(out)["error"] and not seen
+
+
 def test_missing_engine_says_how_the_person_installs_it():
     out, seen = call({"calls": [{"op": "read"}]}, which=lambda name: None)
     assert "npm install -g @protocolis/engine" in json.loads(out)["error"] and not seen

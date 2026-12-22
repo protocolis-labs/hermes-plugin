@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 TOOL = "protocolis"
 PLUGIN_DIR = Path(__file__).resolve().parent
@@ -27,6 +28,7 @@ DEFAULT_TIMEOUT_S = 180
 MAX_TIMEOUT_S = 600
 MAX_CALLS = 12
 MAX_REPLY_CHARS = 60_000
+UPLOAD_ROOT_ENV = "PROTOCOLIS_UPLOAD_ROOT"
 _LABEL = re.compile(r"[^A-Za-z0-9_-]+")
 
 # Only forward paths and runtime settings used by Node, apc and its browser.
@@ -59,6 +61,7 @@ DESCRIPTION = (
     "ok:true: it happened. ok:false: use `available` or `candidates` from the reply. Never repeat an "
     "uncertain act (timeout, unconfirmed): look first.\n"
     'Sign in with {"op":"signIn"}; never read or type a password. '
+    'Uploads require the owner-configured PROTOCOLIS_UPLOAD_ROOT folder; ask the owner before uploading. '
     '{"op":"help","topic":"OP"} explains an operation; the protocolis:browse skill has the full card.'
 )
 
@@ -107,6 +110,102 @@ def _timeout(value) -> int:
     return max(5, min(seconds, MAX_TIMEOUT_S))
 
 
+def _hermes_is_safe_url(url: str) -> bool:
+    """Use Hermes' SSRF check, with a strict fallback for standalone test imports."""
+    try:
+        from utils.url_safety import is_safe_url
+    except ImportError:
+        try:
+            parsed = urlsplit(url)
+            return parsed.scheme.lower() in {"http", "https"} and bool(parsed.netloc)
+        except (TypeError, ValueError):
+            return False
+    try:
+        return is_safe_url(url) is True
+    except Exception:
+        return False
+
+
+def _contains_file_scheme(url: str) -> bool:
+    """Catch file URLs hidden behind browser wrapper schemes such as jar: and view-source:."""
+    current = str(url).strip()
+    seen = set()
+    for _ in range(4):
+        try:
+            parsed = urlsplit(current)
+        except ValueError:
+            return True
+        scheme = parsed.scheme.lower()
+        if scheme == "file":
+            return True
+        if scheme not in {"jar", "view-source"} or scheme in seen:
+            return False
+        seen.add(scheme)
+        current = parsed.path
+    return True
+
+
+def _hermes_read_guard(path: str) -> None:
+    """Apply Hermes' credential and sensitive-file read guard when running inside Hermes."""
+    try:
+        from agent.file_safety import raise_if_read_blocked
+    except ImportError:
+        return
+    raise_if_read_blocked(path)
+
+
+def _validate_call(call: dict, index: int) -> str | None:
+    """Reject dangerous caller-controlled targets before spawning the engine."""
+    op = call.get("op")
+    if op == "navigate" and isinstance(call.get("url"), str):
+        url = call["url"].strip()
+        if url not in {"back", "forward"} and (_contains_file_scheme(url) or not _hermes_is_safe_url(url)):
+            return f"navigate target at operation {index + 1} was refused by Hermes URL safety."
+
+    if op != "upload":
+        return None
+    paths = []
+    if "path" in call:
+        paths.append(call["path"])
+    if "paths" in call:
+        if not isinstance(call["paths"], list):
+            return f"upload paths at operation {index + 1} must be a list."
+        paths.extend(call["paths"])
+    if not paths:
+        return None
+
+    configured = os.environ.get(UPLOAD_ROOT_ENV, "").strip()
+    if not configured:
+        return (f"upload is disabled until the owner configures an absolute {UPLOAD_ROOT_ENV} folder; "
+                "ask the owner before uploading a file.")
+    configured_path = Path(os.path.expanduser(configured))
+    if not configured_path.is_absolute():
+        return f"{UPLOAD_ROOT_ENV} must be an absolute folder."
+    try:
+        root = configured_path.resolve(strict=False)
+    except (OSError, RuntimeError):
+        return f"{UPLOAD_ROOT_ENV} is not usable."
+
+    for value in paths:
+        if not isinstance(value, str) or not value or not Path(value).is_absolute():
+            return f"upload paths at operation {index + 1} must be absolute file paths."
+        try:
+            target = Path(value).expanduser().resolve(strict=False)
+        except (OSError, RuntimeError):
+            return f"upload path at operation {index + 1} is not usable."
+        try:
+            target.relative_to(root)
+        except ValueError:
+            return f"upload path at operation {index + 1} is outside {UPLOAD_ROOT_ENV}."
+        try:
+            _hermes_read_guard(str(target))
+        except (ValueError, OSError, RuntimeError):
+            return f"upload path at operation {index + 1} was refused by Hermes file safety."
+        except Exception:
+            return f"upload path at operation {index + 1} is not usable."
+    return None
+
+
 def run_calls(params: dict, *, which=shutil.which, run=subprocess.run) -> str:
     """Run ``apc --session LABEL '<json>' ...`` and return what the engine printed."""
     calls = params.get("calls")
@@ -119,6 +218,10 @@ def run_calls(params: dict, *, which=shutil.which, run=subprocess.run) -> str:
     for call in calls:
         if not isinstance(call, dict) or not isinstance(call.get("op"), str) or not call["op"]:
             return _fail("Every operation must be an object with a string `op`.", operation=call)
+    for index, call in enumerate(calls):
+        problem = _validate_call(call, index)
+        if problem is not None:
+            return _fail(problem)
 
     # npm installs into the plugin directory, which is not on Hermes' PATH.
     # Launch the JS entry directly so Windows needs no shell or .cmd wrapper.
