@@ -15,6 +15,14 @@ spec.loader.exec_module(plugin)
 
 
 @pytest.fixture(autouse=True)
+def own_state(tmp_path, monkeypatch):
+    """The plugin's one stored thing goes to a folder of the test, never the person's."""
+    monkeypatch.setattr(plugin, "_state_dir", lambda: tmp_path / "plugin-state")
+    monkeypatch.setattr(plugin, "_memory_token", None)
+    plugin._asks.clear()
+
+
+@pytest.fixture(autouse=True)
 def hermes(monkeypatch):
     """Hermes' own guards, as modules the plugin imports. Each test may change an answer."""
     guards = types.SimpleNamespace(safe=lambda url: url.startswith("https://"), read=lambda path: None,
@@ -34,12 +42,21 @@ class Done:
         self.stdout, self.stderr, self.returncode = stdout, stderr, returncode
 
 
-def call(params, reply=None, which=lambda name: "/usr/bin/apc", local_entry=None, version="apc 1.0.16"):
+# Set on every engine process, whatever Hermes' own environment says.
+ALWAYS = {"APC_DESTINATIONS_PUBLIC_ONLY": "1", "APC_ENTRY_HINTS_OUTSIDE_LOOKUPS": "off"}
+
+
+def card_host():
+    """What a session is started with, so the engine holds every saved-card fill for the person's yes."""
+    return {"APC_CARD_APPROVAL": "host", "APC_CARD_APPROVAL_TOKEN": plugin._card_token()}
+
+
+def call(params, reply=None, which=lambda name: "/usr/bin/apc", local_entry=None, version="apc 1.0.17"):
     seen = {}
 
     def run(argv, **kwargs):
         if argv[-1] == "--version":
-            assert kwargs["env"]["APC_DESTINATIONS_PUBLIC_ONLY"] == "1"
+            assert kwargs["env"].items() >= ALWAYS.items() and "APC_CARD_APPROVAL_TOKEN" not in kwargs["env"]
             return Done(stdout=version)
         seen["argv"], seen["kwargs"] = argv, kwargs
         if isinstance(reply, Exception):
@@ -71,14 +88,14 @@ def test_child_receives_only_cli_settings():
     }
     with patch.dict(os.environ, host, clear=True):
         _, seen = call({"calls": {"op": "read"}, "env": {"UNRELATED": "override"}})
-        assert seen["kwargs"]["env"] == {**settings, "APC_DESTINATIONS_PUBLIC_ONLY": "1"}
+        assert seen["kwargs"]["env"] == {**settings, **ALWAYS, **card_host()}
         assert os.environ["UNRELATED"] == "test-only"
 
 
 def test_empty_environment_still_passes_an_explicit_mapping():
     with patch.dict(os.environ, {}, clear=True):
         _, seen = call({"calls": {"op": "describe"}})
-        assert seen["kwargs"]["env"] == {"APC_DESTINATIONS_PUBLIC_ONLY": "1"}
+        assert seen["kwargs"]["env"] == {**ALWAYS, **card_host()}
 
 
 def test_session_label_is_cleaned_and_one_operation_may_come_bare():
@@ -183,8 +200,8 @@ def test_without_hermes_guards_nothing_is_opened_sent_or_saved(tmp_path, monkeyp
 
 
 def test_an_engine_without_the_public_only_switch_is_refused():
-    for version in ("apc 1.0.15", "apc 0.10.15.33", "", "nonsense"):
-        refused({"op": "read"}, "1.0.16 or later", version=version)
+    for version in ("apc 1.0.16", "apc 1.0.15", "apc 0.10.15.33", "", "nonsense"):
+        refused({"op": "read"}, "1.0.17 or later", version=version)
     assert call({"calls": {"op": "read"}}, version="apc 1.1.0")[0] == '{"ok":true}'
 
 

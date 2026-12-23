@@ -69,4 +69,7 @@ Also: back, forward, hover, drag, upload, waitFor, verify (help OP).
   search words. Cheapest, newest, top-rated: `refine {"sort":…}`, first result. None there:
   `extract {"where":{"date":{"min":"YYYY-MM-DD"}}}` or `"sort":"-date"` on records read.
 - Secrets: never read them (`help broker`); cards, addresses: `help personal`.
+- A saved card, through this plugin: the fill answers `broker_relay_required` and fills nothing.
+  Call `brokerTransferComplete` with its `transferSession` and `transferId`: your user is asked
+  yes or no in the chat. One yes is one purchase. Never send `relayApproved`; on a no, stop.
 - Sign in with `signIn`; no `eval` on a sign-in page first; no window unless the person asks.
