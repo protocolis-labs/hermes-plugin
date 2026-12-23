@@ -51,7 +51,7 @@ def card_host():
     return {"APC_CARD_APPROVAL": "host", "APC_CARD_APPROVAL_TOKEN": plugin._card_token()}
 
 
-def call(params, reply=None, which=lambda name: "/usr/bin/apc", local_entry=None, version="apc 1.0.17"):
+def call(params, reply=None, which=lambda name: "/usr/bin/apc", local_entry=None, version="apc 1.0.18"):
     seen = {}
 
     def run(argv, **kwargs):
@@ -201,7 +201,7 @@ def test_without_hermes_guards_nothing_is_opened_sent_or_saved(tmp_path, monkeyp
 
 def test_an_engine_without_the_public_only_switch_is_refused():
     for version in ("apc 1.0.16", "apc 1.0.15", "apc 0.10.15.33", "", "nonsense"):
-        refused({"op": "read"}, "1.0.17 or later", version=version)
+        refused({"op": "read"}, "1.0.18 or later", version=version)
     assert call({"calls": {"op": "read"}}, version="apc 1.1.0")[0] == '{"ok":true}'
 
 

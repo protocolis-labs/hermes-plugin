@@ -37,7 +37,7 @@ MAX_CALLS = 12
 MAX_REPLY_CHARS = 60_000
 UPLOAD_ROOT_ENV = "PROTOCOLIS_UPLOAD_ROOT"
 # The first engine that can also be started with its lookups to outside services off.
-MIN_ENGINE = (1, 0, 17)
+MIN_ENGINE = (1, 0, 18)
 # Sessions this plugin starts have names of their own, so it never joins one that was opened
 # from a terminal without the public-only switch.
 SESSION_PREFIX = "hermes-public-"

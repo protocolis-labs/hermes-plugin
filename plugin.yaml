@@ -1,5 +1,5 @@
 name: protocolis
-version: "0.1.5"
+version: "0.1.6"
 description: "Use websites through the Protocolis engine: the page becomes named operations, and every reply says what changed. Runs the local apc CLI."
 author: "Protocolis LLC"
 requires_hermes: ">=1.0.6"

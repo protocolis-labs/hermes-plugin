@@ -28,7 +28,7 @@ npm run setup
 
 For another profile, use its plugin directory. If your installer skipped Node dependencies (including a non-interactive or Desktop install), run `npm ci` there before `npm run setup`. Restart the Hermes session after enabling the plugin.
 
-Already use a global `apc` (1.0.17 or later)? You can decline the Node dependencies prompt and keep using it. Run `apc --accept-terms` and `apc setup` if needed. A plugin-local install takes priority and stays at its locked version until updated with the plugin.
+Already use a global `apc` (1.0.18 or later)? You can decline the Node dependencies prompt and keep using it. Run `apc --accept-terms` and `apc setup` if needed. A plugin-local install takes priority and stays at its locked version until updated with the plugin.
 
 To make it the agent's only browser, turn the stock browser tools off in `config.yaml`:
 
