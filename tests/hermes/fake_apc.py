@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 state = json.loads((ROOT / "state.json").read_text(encoding="utf-8"))
 argv = sys.argv[1:]
 if argv == ["--version"]:
-    print("apc 1.0.18")
+    print("apc 1.0.19")
     sys.exit(0)
 operations = [json.loads(arg) for arg in argv[2:]]
 record = {"session": argv[1], "operations": operations,
