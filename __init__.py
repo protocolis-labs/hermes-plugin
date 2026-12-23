@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -29,6 +30,14 @@ MAX_TIMEOUT_S = 600
 MAX_CALLS = 12
 MAX_REPLY_CHARS = 60_000
 UPLOAD_ROOT_ENV = "PROTOCOLIS_UPLOAD_ROOT"
+# The first engine that can hold a whole browser session to public addresses.
+MIN_ENGINE = (1, 0, 16)
+# Sessions this plugin starts have names of their own, so it never joins one that was opened
+# from a terminal without the public-only switch.
+SESSION_PREFIX = "hermes-public-"
+_URL_KEYS = {"url", "startUrl"}
+_FILE_KEYS = {"path", "paths", "keyFile"}
+_WRITES_A_FILE = {"download", "screenshot", "image", "readDocument"}
 _LABEL = re.compile(r"[^A-Za-z0-9_-]+")
 
 # Only forward paths and runtime settings used by Node, apc and its browser.
@@ -80,7 +89,7 @@ SCHEMA = {
             },
             "session": {
                 "type": "string",
-                "description": "Browser session label. Reuse one label to stay on the same page between calls. Default: hermes.",
+                "description": "Browser session label. Reuse one label to stay on the same page between calls. Default: default.",
             },
             "timeout_seconds": {
                 "type": "integer",
@@ -98,8 +107,8 @@ def _fail(message: str, **extra) -> str:
 
 def _label(value) -> str:
     # Never starts with a dash, so the engine cannot read a label as one of its own options.
-    label = re.sub(r"-{2,}", "-", _LABEL.sub("-", str(value or ""))).strip("-")[:40].strip("-")
-    return label or "hermes"
+    label = re.sub(r"-{2,}", "-", _LABEL.sub("-", str(value or ""))).strip("-")[:26].strip("-")
+    return SESSION_PREFIX + (label or "default")
 
 
 def _timeout(value) -> int:
@@ -111,25 +120,32 @@ def _timeout(value) -> int:
 
 
 def _hermes_is_safe_url(url: str) -> bool:
-    """Use Hermes' SSRF check, with a strict fallback for standalone test imports."""
+    """Hermes' SSRF check. Without it nothing is opened."""
     try:
         from utils.url_safety import is_safe_url
-    except ImportError:
-        try:
-            parsed = urlsplit(url)
-            return parsed.scheme.lower() in {"http", "https"} and bool(parsed.netloc)
-        except (TypeError, ValueError):
-            return False
-    try:
         return is_safe_url(url) is True
     except Exception:
         return False
 
 
+def _hermes_read_guard(path: str) -> None:
+    """Hermes' guard for credential and other sensitive files; raises when it refuses or is missing."""
+    from agent.file_safety import raise_if_read_blocked
+    raise_if_read_blocked(path)
+
+
+def _hermes_write_refused(path: str) -> bool:
+    """Hermes' guard for protected write targets. Without it nothing is saved."""
+    try:
+        from agent.file_safety import is_write_denied
+        return bool(is_write_denied(path))
+    except Exception:
+        return True
+
+
 def _contains_file_scheme(url: str) -> bool:
     """Catch file URLs hidden behind browser wrapper schemes such as jar: and view-source:."""
     current = str(url).strip()
-    seen = set()
     for _ in range(4):
         try:
             parsed = urlsplit(current)
@@ -138,72 +154,108 @@ def _contains_file_scheme(url: str) -> bool:
         scheme = parsed.scheme.lower()
         if scheme == "file":
             return True
-        if scheme not in {"jar", "view-source"} or scheme in seen:
+        if scheme not in {"jar", "view-source"}:
             return False
-        seen.add(scheme)
-        current = parsed.path
+        current = current[len(scheme) + 1:].strip()
     return True
 
 
-def _hermes_read_guard(path: str) -> None:
-    """Apply Hermes' credential and sensitive-file read guard when running inside Hermes."""
-    try:
-        from agent.file_safety import raise_if_read_blocked
-    except ImportError:
-        return
-    raise_if_read_blocked(path)
-
-
-def _validate_call(call: dict, index: int) -> str | None:
-    """Reject dangerous caller-controlled targets before spawning the engine."""
-    op = call.get("op")
-    if op == "navigate" and isinstance(call.get("url"), str):
-        url = call["url"].strip()
-        if url not in {"back", "forward"} and (_contains_file_scheme(url) or not _hermes_is_safe_url(url)):
-            return f"navigate target at operation {index + 1} was refused by Hermes URL safety."
-
-    if op != "upload":
-        return None
-    paths = []
-    if "path" in call:
-        paths.append(call["path"])
-    if "paths" in call:
-        if not isinstance(call["paths"], list):
-            return f"upload paths at operation {index + 1} must be a list."
-        paths.extend(call["paths"])
-    if not paths:
-        return None
-
+def _upload_root() -> Path:
+    """The folder the owner opened for uploads, or ValueError saying what is missing."""
     configured = os.environ.get(UPLOAD_ROOT_ENV, "").strip()
     if not configured:
-        return (f"upload is disabled until the owner configures an absolute {UPLOAD_ROOT_ENV} folder; "
-                "ask the owner before uploading a file.")
-    configured_path = Path(os.path.expanduser(configured))
-    if not configured_path.is_absolute():
-        return f"{UPLOAD_ROOT_ENV} must be an absolute folder."
-    try:
-        root = configured_path.resolve(strict=False)
-    except (OSError, RuntimeError):
-        return f"{UPLOAD_ROOT_ENV} is not usable."
+        raise ValueError(f"upload is disabled until the owner configures an absolute {UPLOAD_ROOT_ENV} folder; "
+                         "ask the owner before uploading a file.")
+    root = Path(os.path.expanduser(configured))
+    if not root.is_absolute():
+        raise ValueError(f"{UPLOAD_ROOT_ENV} must be an absolute folder.")
+    root = root.resolve()
+    if Path.home().resolve().is_relative_to(root):
+        raise ValueError(f"{UPLOAD_ROOT_ENV} must be a folder set aside for uploads, not the home folder or one above it.")
+    return root
 
-    for value in paths:
-        if not isinstance(value, str) or not value or not Path(value).is_absolute():
-            return f"upload paths at operation {index + 1} must be absolute file paths."
-        try:
-            target = Path(value).expanduser().resolve(strict=False)
-        except (OSError, RuntimeError):
-            return f"upload path at operation {index + 1} is not usable."
-        try:
-            target.relative_to(root)
-        except ValueError:
-            return f"upload path at operation {index + 1} is outside {UPLOAD_ROOT_ENV}."
-        try:
-            _hermes_read_guard(str(target))
-        except (ValueError, OSError, RuntimeError):
-            return f"upload path at operation {index + 1} was refused by Hermes file safety."
-        except Exception:
-            return f"upload path at operation {index + 1} is not usable."
-    return None
+
+def _checked_upload(value) -> str:
+    """The real path of a file the model may send, or ValueError."""
+    root = _upload_root()
+    if not isinstance(value, str) or not Path(value).is_absolute():
+        raise ValueError("file paths must be absolute.")
+    target = Path(value).resolve()
+    if not target.is_relative_to(root):
+        raise ValueError(f"the file is outside {UPLOAD_ROOT_ENV}.")
+    try:
+        _hermes_read_guard(str(target))
+    except Exception:
+        raise ValueError("the file was refused by Hermes file safety.") from None
+    return str(target)
+
+
+def _checked_output(value) -> str:
+    """The real path of a file the engine may write, or ValueError."""
+    if not isinstance(value, str) or not Path(value).is_absolute():
+        raise ValueError("file paths must be absolute.")
+    target = Path(value).resolve()
+    folders = [Path(tempfile.gettempdir()).resolve(), (Path.home() / "Downloads").resolve()]
+    if os.environ.get(UPLOAD_ROOT_ENV, "").strip():
+        folders.append(_upload_root())
+    if not any(target.is_relative_to(folder) for folder in folders):
+        raise ValueError(f"files are saved only in Downloads, the temporary folder or {UPLOAD_ROOT_ENV}.")
+    if _hermes_write_refused(str(target)):
+        raise ValueError("saving to that path was refused by Hermes file safety.")
+    return str(target)
+
+
+def _checked_url(value, op: str) -> None:
+    if not isinstance(value, str):
+        raise ValueError("addresses must be text.")
+    url = value.strip()
+    if op == "navigate" and url in {"back", "forward"}:
+        return
+    # Other operations take an address relative to the open page; the engine's public-only
+    # switch judges where that leads, as it does for redirects and page scripts.
+    if op != "navigate" and not urlsplit(url).scheme and not url.startswith(("//", "\\")):
+        return
+    if _contains_file_scheme(url) or not _hermes_is_safe_url(url):
+        raise ValueError("the address was refused by Hermes URL safety.")
+
+
+def _checked(value, op: str):
+    """A copy of an operation with every address and file path in it checked, at any depth and
+    under any operation, because more than one engine operation can open a page or send a file.
+    A file path is replaced by the real path that was checked."""
+    if isinstance(value, list):
+        return [_checked(item, op) for item in value]
+    if not isinstance(value, dict):
+        return value
+    file_check = _checked_output if op in _WRITES_A_FILE else _checked_upload
+    result = {}
+    for key, item in value.items():
+        if key in _URL_KEYS:
+            _checked_url(item, op)
+        elif key in _FILE_KEYS and item is not None:
+            item = [file_check(entry) for entry in item] if isinstance(item, list) else file_check(item)
+        else:
+            item = _checked(item, op)
+        result[key] = item
+    return result
+
+
+def _too_old(command: list[str], run) -> str | None:
+    """An engine from PATH must know the public-only switch: an older one would ignore it."""
+    try:
+        done = run([*command, "--version"], capture_output=True, text=True, timeout=30,
+                   stdin=subprocess.DEVNULL, env=_child_env())
+        found = re.search(r"\b(\d+)\.(\d+)\.(\d+)", done.stdout or "")
+    except (OSError, subprocess.SubprocessError):
+        found = None
+    if found and tuple(map(int, found.groups())) >= MIN_ENGINE:
+        return None
+    return (f"The apc on PATH is {found.group(0) if found else 'of an unknown version'}; this plugin needs "
+            f"{'.'.join(map(str, MIN_ENGINE))} or later. Run npm ci in the plugin directory, or update the global engine.")
+
+
+def _child_env() -> dict[str, str]:
+    return {**{name: os.environ[name] for name in _CLI_ENV if name in os.environ}, "APC_DESTINATIONS_PUBLIC_ONLY": "1"}
 
 
 def run_calls(params: dict, *, which=shutil.which, run=subprocess.run) -> str:
@@ -218,10 +270,14 @@ def run_calls(params: dict, *, which=shutil.which, run=subprocess.run) -> str:
     for call in calls:
         if not isinstance(call, dict) or not isinstance(call.get("op"), str) or not call["op"]:
             return _fail("Every operation must be an object with a string `op`.", operation=call)
+    checked = []
     for index, call in enumerate(calls):
-        problem = _validate_call(call, index)
-        if problem is not None:
-            return _fail(problem)
+        try:
+            checked.append(_checked(call, call["op"]))
+        except (ValueError, OSError, RuntimeError) as error:
+            reason = str(error) if type(error) is ValueError else "a file path or address in it is not usable."
+            return _fail(f"Operation {index + 1} ({call['op'][:40]}) was not run: {reason}")
+    calls = checked
 
     # npm installs into the plugin directory, which is not on Hermes' PATH.
     # Launch the JS entry directly so Windows needs no shell or .cmd wrapper.
@@ -236,6 +292,9 @@ def run_calls(params: dict, *, which=shutil.which, run=subprocess.run) -> str:
         if not apc:
             return _fail(INSTALL_HINT)
         command = [apc]
+        problem = _too_old(command, run)
+        if problem:
+            return _fail(problem)
 
     # A fixed program and one JSON argument per operation, never a shell line.
     argv = [*command, "--session", _label(params.get("session")), *[json.dumps(c, ensure_ascii=False) for c in calls]]
@@ -243,7 +302,7 @@ def run_calls(params: dict, *, which=shutil.which, run=subprocess.run) -> str:
     try:
         done = run(
             argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
-            env={name: os.environ[name] for name in _CLI_ENV if name in os.environ},
+            env=_child_env(),
         )
     except subprocess.TimeoutExpired:
         return _fail(

@@ -28,7 +28,7 @@ npm run setup
 
 For another profile, use its plugin directory. If your installer skipped Node dependencies (including a non-interactive or Desktop install), run `npm ci` there before `npm run setup`. Restart the Hermes session after enabling the plugin.
 
-Already use a global `apc` (1.0.8 or later)? You can decline the Node dependencies prompt and keep using it. Run `apc --accept-terms` and `apc setup` if needed. A plugin-local install takes priority and stays at its locked version until updated with the plugin.
+Already use a global `apc` (1.0.16 or later)? You can decline the Node dependencies prompt and keep using it. Run `apc --accept-terms` and `apc setup` if needed. A plugin-local install takes priority and stays at its locked version until updated with the plugin.
 
 To make it the agent's only browser, turn the stock browser tools off in `config.yaml`:
 
@@ -43,7 +43,9 @@ agent:
 - **Limits the child environment.** The plugin forwards only the runtime, directory and display settings listed in `_CLI_ENV` in [the plugin source](__init__.py). Hermes provider keys, approval flags and broker passphrases stay out of the child environment.
 - **The engine browses the web.** `apc` drives a local Chrome and keeps a background process alive between calls so a session stays on its page. The [engine](https://github.com/protocolis-labs/engine#install) downloads its pinned browsers (about 850 MB) and default models (about 1.3 GB). Model downloads can start during npm installation, setup or first use.
 - **Sign-ins go through the engine's local password broker.** The plugin never sees, stores or passes a password, and the model is never given one.
-- **Navigation and uploads are guarded before the engine starts.** Navigate targets go through Hermes' URL safety check, including a refusal for `file:` URLs hidden in `view-source:` or `jar:` wrappers. File uploads are disabled unless the owner sets `PROTOCOLIS_UPLOAD_ROOT` to an absolute folder. Every `path` and `paths` entry must resolve inside that folder and passes Hermes' sensitive-file read guard first. The plugin does not choose an upload folder or approve an upload on the owner's behalf.
+- **Stays on the public internet.** Addresses in operations go through Hermes' URL safety check, and `file:` is refused, also inside `view-source:` or `jar:`. The plugin then starts the engine with `APC_DESTINATIONS_PUBLIC_ONLY=1`: the engine connects its browser only to public addresses, so a redirect, a page script, a frame or a WebSocket cannot reach your local network or a cloud metadata service. WebRTC calls do not use that path and are not covered. Sessions opened by the plugin have names starting with `hermes-public-`, so it never joins one you opened yourself. The engine's separate account browsers are not available through the plugin.
+- **Sends only files you set aside.** Uploads are off until you set `PROTOCOLIS_UPLOAD_ROOT` to an absolute folder (not your home folder). Every file must be inside it after links are resolved, and must pass Hermes' sensitive-file check. The engine is given the real path that was checked. Files the engine saves go only to your Downloads folder, the temporary folder or that folder, and through Hermes' write check.
+- **Fails closed.** If Hermes' checks cannot be loaded, the plugin opens, sends and saves nothing.
 - **Page scripts.** The engine has an `eval` operation as a bounded fallback for what no checked operation covers. Its effect is reported as unchecked.
 - **No telemetry**, no stored credentials and no installation or license acceptance by tool calls.
 

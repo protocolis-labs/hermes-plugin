@@ -2,12 +2,31 @@ import importlib.util
 import json
 import os
 import subprocess
+import sys
+import types
 from pathlib import Path
 from unittest.mock import patch
+
+import pytest
 
 spec = importlib.util.spec_from_file_location("protocolis_plugin", Path(__file__).parent.parent / "__init__.py")
 plugin = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(plugin)
+
+
+@pytest.fixture(autouse=True)
+def hermes(monkeypatch):
+    """Hermes' own guards, as modules the plugin imports. Each test may change an answer."""
+    guards = types.SimpleNamespace(safe=lambda url: url.startswith("https://"), read=lambda path: None,
+                                   denied=lambda path: False)
+    url_safety, file_safety = types.ModuleType("utils.url_safety"), types.ModuleType("agent.file_safety")
+    url_safety.is_safe_url = lambda url: guards.safe(url)
+    file_safety.raise_if_read_blocked = lambda path: guards.read(path)
+    file_safety.is_write_denied = lambda path: guards.denied(path)
+    for name, module in {"utils": types.ModuleType("utils"), "utils.url_safety": url_safety,
+                         "agent": types.ModuleType("agent"), "agent.file_safety": file_safety}.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    return guards
 
 
 class Done:
@@ -15,10 +34,13 @@ class Done:
         self.stdout, self.stderr, self.returncode = stdout, stderr, returncode
 
 
-def call(params, reply=None, which=lambda name: "/usr/bin/apc", local_entry=None):
+def call(params, reply=None, which=lambda name: "/usr/bin/apc", local_entry=None, version="apc 1.0.16"):
     seen = {}
 
     def run(argv, **kwargs):
+        if argv[-1] == "--version":
+            assert kwargs["env"]["APC_DESTINATIONS_PUBLIC_ONLY"] == "1"
+            return Done(stdout=version)
         seen["argv"], seen["kwargs"] = argv, kwargs
         if isinstance(reply, Exception):
             raise reply
@@ -31,7 +53,7 @@ def call(params, reply=None, which=lambda name: "/usr/bin/apc", local_entry=None
 def test_each_operation_is_one_json_argument_and_no_shell():
     out, seen = call({"calls": [{"op": "navigate", "url": "https://example.com/?a=1&b='x'"}, {"op": "read"}]})
     assert out == '{"ok":true}'
-    assert seen["argv"][:3] == ["/usr/bin/apc", "--session", "hermes"]
+    assert seen["argv"][:3] == ["/usr/bin/apc", "--session", "hermes-public-default"]
     assert [json.loads(a) for a in seen["argv"][3:]] == [
         {"op": "navigate", "url": "https://example.com/?a=1&b='x'"}, {"op": "read"}]
     assert "shell" not in seen["kwargs"] and seen["kwargs"]["timeout"] == plugin.DEFAULT_TIMEOUT_S
@@ -49,19 +71,19 @@ def test_child_receives_only_cli_settings():
     }
     with patch.dict(os.environ, host, clear=True):
         _, seen = call({"calls": {"op": "read"}, "env": {"UNRELATED": "override"}})
-        assert seen["kwargs"]["env"] == settings
+        assert seen["kwargs"]["env"] == {**settings, "APC_DESTINATIONS_PUBLIC_ONLY": "1"}
         assert os.environ["UNRELATED"] == "test-only"
 
 
 def test_empty_environment_still_passes_an_explicit_mapping():
     with patch.dict(os.environ, {}, clear=True):
         _, seen = call({"calls": {"op": "describe"}})
-        assert seen["kwargs"]["env"] == {}
+        assert seen["kwargs"]["env"] == {"APC_DESTINATIONS_PUBLIC_ONLY": "1"}
 
 
 def test_session_label_is_cleaned_and_one_operation_may_come_bare():
     _, seen = call({"calls": {"op": "describe"}, "session": "shop; rm -rf / --flag"})
-    assert seen["argv"][2] == "shop-rm-rf-flag" and len(seen["argv"]) == 4
+    assert seen["argv"][2] == "hermes-public-shop-rm-rf-flag" and len(seen["argv"]) == 4
 
 
 def test_bad_calls_never_reach_the_engine():
@@ -71,46 +93,99 @@ def test_bad_calls_never_reach_the_engine():
         assert json.loads(out)["ok"] is False and not seen
 
 
-def test_navigation_runs_hermes_url_safety_before_engine(monkeypatch):
+def refused(operation, words, **kwargs):
+    out, seen = call({"calls": [operation]}, **kwargs)
+    assert json.loads(out)["ok"] is False and words in json.loads(out)["error"] and not seen, out
+
+
+def test_every_address_goes_through_hermes_url_safety(hermes):
     checked = []
-    monkeypatch.setattr(plugin, "_hermes_is_safe_url", lambda url: checked.append(url) or True)
-    out, seen = call({"calls": [{"op": "navigate", "url": "https://example.com/"}]})
-    assert out == '{"ok":true}' and seen and checked == ["https://example.com/"]
+    hermes.safe = lambda url: checked.append(url) or "inside" not in url
+    good = {"op": "navigate", "url": "https://example.com/"}
+    assert call({"calls": [good]})[0] == '{"ok":true}' and checked == ["https://example.com/"]
+    for operation in ({"op": "navigate", "url": "https://inside.test/"}, {"op": "download", "url": "https://inside.test/a", "path": "/tmp/a"},
+                      {"op": "readDocument", "url": "https://inside.test/a.pdf"}, {"op": "identityTab", "action": "claim", "url": "https://inside.test/"},
+                      {"op": "runFlow", "startUrl": "https://inside.test/"}, {"op": "x", "steps": [{"url": "https://inside.test/"}]},
+                      {"op": "download", "url": "//inside.test/a", "path": "/tmp/a"}, {"op": "navigate", "url": ["https://inside.test/"]}):
+        refused(operation, "address")
 
 
-def test_unsafe_navigation_never_reaches_engine(monkeypatch):
-    monkeypatch.setattr(plugin, "_hermes_is_safe_url", lambda url: False)
-    for url in ("file:///home/v/.ssh/id_rsa", "view-source:file:///tmp/x", "jar:file:///tmp/x!/index"):
-        out, seen = call({"calls": [{"op": "navigate", "url": url}]})
-        assert json.loads(out)["ok"] is False and not seen
+def test_file_addresses_are_refused_inside_wrappers_even_if_hermes_allows_them(hermes):
+    hermes.safe = lambda url: True
+    for url in ("file:///etc/passwd", " FILE:///etc/passwd", "view-source:file:///tmp/x", "jar:file:///tmp/x!/index",
+                "view-source:view-source:file:///tmp/x", "view-source:jar:file:///x!/y"):
+        refused({"op": "navigate", "url": url}, "address")
+        refused({"op": "readDocument", "url": url}, "address")
 
 
-def test_back_navigation_is_not_an_address_lookup(monkeypatch):
-    monkeypatch.setattr(plugin, "_hermes_is_safe_url", lambda url: (_ for _ in ()).throw(AssertionError(url)))
-    out, seen = call({"calls": [{"op": "navigate", "url": "back"}]})
-    assert out == '{"ok":true}' and seen
+def test_back_and_page_relative_addresses_are_not_lookups(hermes):
+    hermes.safe = lambda url: (_ for _ in ()).throw(AssertionError(url))
+    for operation in ({"op": "navigate", "url": "back"}, {"op": "readDocument", "url": "/files/a.pdf"}):
+        assert call({"calls": [operation]})[0] == '{"ok":true}'
 
 
-def test_upload_requires_owner_configured_folder(tmp_path):
-    with patch.dict(os.environ, {}, clear=True):
-        out, seen = call({"calls": [{"op": "upload", "path": str(tmp_path / "document.pdf")}]})
-    assert "PROTOCOLIS_UPLOAD_ROOT" in json.loads(out)["error"] and not seen
+def test_upload_requires_a_folder_the_owner_set_aside(tmp_path):
+    operation = {"op": "upload", "path": str(tmp_path / "document.pdf")}
+    with patch.dict(os.environ, {"HOME": str(tmp_path / "home")}, clear=True):
+        refused(operation, "PROTOCOLIS_UPLOAD_ROOT")
+        for root in ("uploads", str(tmp_path / "home"), str(tmp_path), "/"):
+            with patch.dict(os.environ, {"PROTOCOLIS_UPLOAD_ROOT": root}):
+                refused(operation, "PROTOCOLIS_UPLOAD_ROOT")
 
 
-def test_upload_is_contained_and_uses_hermes_read_guard(tmp_path, monkeypatch):
+def test_files_are_contained_guarded_and_sent_as_the_path_that_was_checked(tmp_path, hermes):
     root = tmp_path / "uploads"
     root.mkdir()
-    allowed = root / "document.pdf"
+    allowed, outside, link, alias = root / "document.pdf", tmp_path / "id_rsa", root / "link", root / "alias.pdf"
     allowed.write_bytes(b"ok")
-    outside = tmp_path / "secret.txt"
     outside.write_bytes(b"no")
+    link.symlink_to(outside)
+    alias.symlink_to(allowed)
     checked = []
-    monkeypatch.setattr(plugin, "_hermes_read_guard", lambda path: checked.append(path))
-    with patch.dict(os.environ, {"PROTOCOLIS_UPLOAD_ROOT": str(root)}, clear=True):
-        out, seen = call({"calls": [{"op": "upload", "paths": [str(allowed)]}]})
-        assert out == '{"ok":true}' and seen and checked == [str(allowed)]
-        out, seen = call({"calls": [{"op": "upload", "paths": [str(outside)]}]})
-    assert "outside" in json.loads(out)["error"] and not seen
+    hermes.read = checked.append
+    with patch.dict(os.environ, {"PROTOCOLIS_UPLOAD_ROOT": str(root)}):
+        _, seen = call({"calls": [{"op": "upload", "paths": [str(allowed), str(alias)]}]})
+        assert json.loads(seen["argv"][3])["paths"] == [str(allowed)] * 2 and checked == [str(allowed)] * 2
+        for path in (str(outside), str(link), str(root / ".." / "id_rsa"), "document.pdf", 7):
+            # The engine sends files under more than one operation name.
+            for operation in ({"op": "upload", "path": path}, {"op": "upload", "paths": [str(allowed), path]},
+                              {"op": "identityPage", "action": "upload", "paths": [path]}, {"op": "x", "then": {"path": path}}):
+                refused(operation, "was not run")
+
+        def block(path):
+            raise ValueError(f"Access denied: {path}")
+        hermes.read = block
+        refused({"op": "upload", "path": str(allowed)}, "refused by Hermes file safety")
+        assert str(allowed) not in call({"calls": [{"op": "upload", "path": str(allowed)}]})[0]
+
+
+def test_saved_files_go_through_hermes_write_guard(tmp_path, hermes):
+    target = str(tmp_path / "report.pdf")
+    operation = {"op": "download", "path": target}
+    assert json.loads(call({"calls": [operation]})[1]["argv"][3])["path"] == target
+    hermes.denied = lambda path: path == target
+    refused(operation, "refused by Hermes file safety")
+    hermes.denied = lambda path: False
+    with patch.dict(os.environ, {"HOME": "/home/someone"}):
+        for path in ("/home/someone/.bashrc", "/home/someone/.config/autostart/a.desktop", "/home/someone/Downloads/../.bashrc", "/etc/a"):
+            refused({"op": "screenshot", "path": path}, "saved only in Downloads")
+        assert call({"calls": [{"op": "download", "path": "/home/someone/Downloads/a.pdf"}]})[0] == '{"ok":true}'
+
+
+def test_without_hermes_guards_nothing_is_opened_sent_or_saved(tmp_path, monkeypatch):
+    for name in ("utils.url_safety", "agent.file_safety"):
+        monkeypatch.setitem(sys.modules, name, None)
+    (tmp_path / "a").touch()
+    monkeypatch.setenv("PROTOCOLIS_UPLOAD_ROOT", str(tmp_path))
+    refused({"op": "navigate", "url": "https://example.com/"}, "address")
+    refused({"op": "upload", "path": str(tmp_path / "a")}, "file safety")
+    refused({"op": "download", "path": str(tmp_path / "b")}, "file safety")
+
+
+def test_an_engine_without_the_public_only_switch_is_refused():
+    for version in ("apc 1.0.15", "apc 0.10.15.33", "", "nonsense"):
+        refused({"op": "read"}, "1.0.16 or later", version=version)
+    assert call({"calls": {"op": "read"}}, version="apc 1.1.0")[0] == '{"ok":true}'
 
 
 def test_missing_engine_says_how_the_person_installs_it():
@@ -136,7 +211,7 @@ def test_local_install_prefers_node_entry_with_spaces_and_no_shell(tmp_path):
     entry.touch()
     out, seen = call({"calls": {"op": "read"}}, which={"node": "/bin/node", "apc": "/bin/apc"}.get, local_entry=entry)
     assert out == '{"ok":true}'
-    assert seen["argv"] == ["/bin/node", str(entry), "--session", "hermes", '{"op": "read"}']
+    assert seen["argv"] == ["/bin/node", str(entry), "--session", "hermes-public-default", '{"op": "read"}']
     assert "shell" not in seen["kwargs"]
     assert seen["kwargs"]["stdin"] == subprocess.DEVNULL
 
