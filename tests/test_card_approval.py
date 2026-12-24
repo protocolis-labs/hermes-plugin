@@ -56,7 +56,7 @@ class Engine:
     def __call__(self, argv, **kwargs):
         assert "shell" not in kwargs
         if argv[-1] == "--version":
-            return Done(stdout="apc 1.0.19")
+            return Done(stdout="apc 1.0.20")
         operations = [json.loads(arg) for arg in argv[3:]]
         if operations == [{"op": "ping"}]:
             self.pings.append((argv, kwargs))
