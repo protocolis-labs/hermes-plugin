@@ -37,7 +37,7 @@ MAX_CALLS = 12
 MAX_REPLY_CHARS = 60_000
 UPLOAD_ROOT_ENV = "PROTOCOLIS_UPLOAD_ROOT"
 # The first engine that can also be started with its lookups to outside services off.
-MIN_ENGINE = (1, 0, 20)
+MIN_ENGINE = (1, 0, 21)
 # Sessions this plugin starts have names of their own, so it never joins one that was opened
 # from a terminal without the public-only switch.
 SESSION_PREFIX = "hermes-public-"
@@ -330,7 +330,8 @@ def _card_proof(token: str, transfer_id: str) -> str:
 
 def _child_env(card_host: bool = True) -> dict[str, str]:
     env = {**{name: os.environ[name] for name in _CLI_ENV if name in os.environ},
-           "APC_DESTINATIONS_PUBLIC_ONLY": "1", "APC_ENTRY_HINTS_OUTSIDE_LOOKUPS": "off"}
+           "APC_DESTINATIONS_PUBLIC_ONLY": "1", "APC_ENTRY_HINTS_OUTSIDE_LOOKUPS": "off",
+           "APC_AGENT_NAME": "Hermes"}  # the name the engine's History shows beside each action
     if card_host:
         # With these the engine holds every saved-card fill of the session, and refuses to send a
         # command to a session that was started without them.

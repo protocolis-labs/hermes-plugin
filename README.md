@@ -28,7 +28,7 @@ npm run setup
 
 For another profile, use its plugin directory. If your installer skipped Node dependencies (including a non-interactive or Desktop install), run `npm ci` there before `npm run setup`. Restart the Hermes session after enabling the plugin.
 
-Already use a global `apc` (1.0.20 or later)? You can decline the Node dependencies prompt and keep using it. Run `apc --accept-terms` and `apc setup` if needed. A plugin-local install takes priority and stays at its locked version until updated with the plugin.
+Already use a global `apc` (1.0.21 or later)? You can decline the Node dependencies prompt and keep using it. Run `apc --accept-terms` and `apc setup` if needed. A plugin-local install takes priority and stays at its locked version until updated with the plugin.
 
 To make it the agent's only browser, turn the stock browser tools off in `config.yaml`:
 
@@ -50,7 +50,7 @@ agent:
 - **Sends only files you set aside.** Uploads are off until you set `PROTOCOLIS_UPLOAD_ROOT` to an absolute folder (not your home folder). Every file must be inside it after links are resolved, and must pass Hermes' sensitive-file check. The engine is given the real path that was checked. Files the engine saves go only to your Downloads folder, the temporary folder or that folder, and through Hermes' write check.
 - **Fails closed.** If Hermes' checks cannot be loaded, the plugin opens, sends and saves nothing.
 - **Page scripts.** The engine has an `eval` operation as a bounded fallback for what no checked operation covers. Its effect is reported as unchecked.
-- **Keeps a history you can read.** The engine records the pages the agent opened, what it clicked, filled in, uploaded or downloaded, its sign-ins, and what came of each. Typed values, passwords and card numbers are not in it. It stays on your computer for a year unless you change that; see it with `npx apc history` in the plugin directory (or `apc history`), or in the engine's app, where you can also turn it off.
+- **Keeps a history you can read.** The engine records the pages the agent opened, what it clicked, filled in, uploaded or downloaded, its sign-ins, and what came of each, under the name Hermes. Typed values, passwords and card numbers are not in it. It stays on your computer for a year unless you change that; see it with `npx apc history` in the plugin directory (or `apc history`), or in the engine's app, where you can also turn it off.
 - **No telemetry**, no stored credentials (the one file the plugin keeps is the secret named above) and no installation or license acceptance by tool calls.
 
 ## Licence

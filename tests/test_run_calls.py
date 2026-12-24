@@ -43,7 +43,7 @@ class Done:
 
 
 # Set on every engine process, whatever Hermes' own environment says.
-ALWAYS = {"APC_DESTINATIONS_PUBLIC_ONLY": "1", "APC_ENTRY_HINTS_OUTSIDE_LOOKUPS": "off"}
+ALWAYS = {"APC_DESTINATIONS_PUBLIC_ONLY": "1", "APC_ENTRY_HINTS_OUTSIDE_LOOKUPS": "off", "APC_AGENT_NAME": "Hermes"}
 
 
 def card_host():
@@ -51,7 +51,7 @@ def card_host():
     return {"APC_CARD_APPROVAL": "host", "APC_CARD_APPROVAL_TOKEN": plugin._card_token()}
 
 
-def call(params, reply=None, which=lambda name: "/usr/bin/apc", local_entry=None, version="apc 1.0.20"):
+def call(params, reply=None, which=lambda name: "/usr/bin/apc", local_entry=None, version="apc 1.0.21"):
     seen = {}
 
     def run(argv, **kwargs):
@@ -200,8 +200,8 @@ def test_without_hermes_guards_nothing_is_opened_sent_or_saved(tmp_path, monkeyp
 
 
 def test_an_engine_without_the_public_only_switch_is_refused():
-    for version in ("apc 1.0.19", "apc 1.0.16", "apc 1.0.15", "apc 0.10.15.33", "", "nonsense"):
-        refused({"op": "read"}, "1.0.20 or later", version=version)
+    for version in ("apc 1.0.20", "apc 1.0.19", "apc 1.0.16", "apc 1.0.15", "apc 0.10.15.33", "", "nonsense"):
+        refused({"op": "read"}, "1.0.21 or later", version=version)
     assert call({"calls": {"op": "read"}}, version="apc 1.1.0")[0] == '{"ok":true}'
 
 

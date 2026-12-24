@@ -1,12 +1,12 @@
 {
   "name": "protocolis-hermes-plugin",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "private": true,
   "engines": {
     "node": ">=24"
   },
   "dependencies": {
-    "@protocolis/engine": "1.0.20"
+    "@protocolis/engine": "1.0.21"
   },
   "scripts": {
     "setup": "node node_modules/@protocolis/engine/src/apc.mjs --accept-terms && node node_modules/@protocolis/engine/src/apc.mjs setup"
